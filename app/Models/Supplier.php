@@ -13,6 +13,7 @@ class Supplier extends Model
     protected $fillable = [
         'company_name',
         'contact_name',
+        'document_type',
         'tax_id',
         'email',
         'phone',

@@ -65,6 +65,9 @@ Route::middleware('auth')->group(function () {
         Route::get('/inventory/create', [InventoryMovementController::class, 'create'])->name('inventory.create');
         Route::post('/inventory', [InventoryMovementController::class, 'store'])->name('inventory.store');
 
+        // Anulación interna de ventas y restitución de stock
+        Route::post('/sales/{sale}/cancel', [SaleController::class, 'cancel'])->name('sales.cancel');
+
         // Reportes y Analítica avanzada
         Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
         Route::get('/reports/export/sales', [ReportController::class, 'exportSalesCsv'])->name('reports.export.sales');

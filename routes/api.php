@@ -53,6 +53,9 @@ Route::prefix('v1')->group(function () {
             // Alta y edición de clientes
             Route::post('/customers', [CustomerController::class, 'store']);
             Route::put('/customers/{id}', [CustomerController::class, 'update']);
+
+            // Anulación interna de ventas en API
+            Route::post('/sales/{id}/cancel', [SaleController::class, 'cancel']);
         });
     });
 });

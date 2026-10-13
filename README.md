@@ -1,312 +1,216 @@
-# 💼 PymeFlow ERP — Sistema de Gestión Empresarial para PYMEs
+# PymeFlow ERP — Sistema de Gestión Comercial e Inventario
 
 [![PHP Version](https://img.shields.io/badge/PHP-8.2%20%7C%208.3-777bb4?logo=php&logoColor=white)](https://www.php.net/)
 [![Laravel Framework](https://img.shields.io/badge/Laravel-11.x-ff2d20?logo=laravel&logoColor=white)](https://laravel.com/)
 [![Database](https://img.shields.io/badge/Database-MySQL%208.0%20%7C%20SQLite-00758f?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Tailwind CSS](https://img.shields.io/badge/TailwindCSS-3.4-38bdf8?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
-[![PHPUnit Tests](https://img.shields.io/badge/Tests-27%20Passed%20%7C%20104%20Assertions-brightgreen?logo=phpunit&logoColor=white)](https://phpunit.de/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**PymeFlow ERP** es una solución web Full Stack robusta, moderna y de nivel de producción diseñada para pequeñas y medianas empresas. Integra en un solo entorno el catálogo de productos con control de márgenes, auditoría inmutable de inventario, directorio de clientes y proveedores, punto de venta (POS) interactivo con transacciones atómicas seguras, dashboard con KPIs en tiempo real, exportación de reportes a CSV y una API RESTful v1 versionada protegida con Laravel Sanctum.
+**PymeFlow ERP** es una aplicación web desarrollada con Laravel 11 y Tailwind CSS para la gestión comercial, operativa y de inventario de pequeñas y medianas empresas en **Perú**. Incluye catálogo de productos con afectación tributaria (**Gravado 18%, Exonerado 0%, Inafecto 0%**), Kardex de movimientos de stock, órdenes de compra con recepción física en almacén, directorio de clientes y proveedores (**RUC / DNI / CE / Pasaporte**), punto de venta (POS) en **Soles (`S/` / `PEN`)**, anulación de ventas con reversión de inventario, reportes exportables a CSV y una API RESTful v1 autenticada con Laravel Sanctum.
+
+> **Alcance del sistema:** PymeFlow ERP implementa la lógica comercial y el desglose tributario interno (**IGV 18%**, operaciones gravadas, exoneradas e inafectas) generando **comprobantes internos de venta y órdenes de compra**. No incluye integración directa con OSE/SUNAT, firma digital XML UBL 2.1 ni emisión oficial de Comprobantes de Pago Electrónicos (CPE).
 
 ---
 
-## 🏛️ Arquitectura del Sistema
+## Arquitectura
 
-El sistema implementa una arquitectura por capas desacoplada siguiendo principios **SOLID**, **Clean Code** y el patrón **Service Layer** sobre el framework Laravel:
+La aplicación sigue una arquitectura por capas sobre Laravel 11, separando validación de entrada (`Form Requests`), orquestación HTTP (`Controllers`), reglas de negocio (`Services`) y persistencia (`Models`):
 
 ```mermaid
 graph TD
-    User([Usuario / Navegador]) -->|HTTP / Blade| WebRoutes[Rutas Web]
-    ApiClient([Cliente API / Móvil]) -->|Bearer Token / JSON| ApiRoutes[Rutas API v1]
+    User([Operador / Navegador]) -->|HTTP / Blade| WebRoutes[Rutas Web]
+    ApiClient([Cliente API]) -->|Bearer Token / JSON| ApiRoutes[Rutas API v1]
 
-    subgraph Capa de Seguridad y Autorización
+    subgraph Seguridad y Autorización
         WebRoutes --> WebAuth[Middleware Authenticate]
         ApiRoutes --> SanctumAuth[Middleware Sanctum]
-        WebAuth --> RoleMiddleware{Control de Acceso por Roles}
+        WebAuth --> RoleMiddleware{Control de Roles}
         SanctumAuth --> RoleMiddleware
         RoleMiddleware -->|admin / seller| Controllers[Controladores Web & API]
     end
 
-    subgraph Capa de Validación
-        Controllers --> FormRequests[Form Requests: Validación Estricta de Entradas]
+    subgraph Validación
+        Controllers --> FormRequests[Form Requests]
     end
 
-    subgraph Capa de Servicios y Dominio
-        FormRequests --> SaleService[SaleService: Transacciones y Bloqueo Pesimista]
-        FormRequests --> InventoryService[InventoryService: Auditoría Inmutable de Stock]
-        FormRequests --> ReportService[ReportService: Analítica y Exportación CSV]
+    subgraph Servicios de Dominio
+        FormRequests --> TaxService[TaxService: Cálculo IGV 18%]
+        FormRequests --> SaleService[SaleService: Ventas, Idempotencia y Anulación]
+        FormRequests --> PurchaseService[PurchaseService: Compras y Recepción]
+        FormRequests --> InventoryService[InventoryService: Kardex y Bloqueos]
+        FormRequests --> ReportService[ReportService: Analítica y CSV]
     end
 
-    subgraph Capa de Persistencia y Datos
-        SaleService --> ProductModel[Product: lockForUpdate]
-        SaleService --> SaleModel[Sale & SaleItem]
-        InventoryService --> InvMovementModel[InventoryMovement]
-        ProductModel --> Database[(MySQL 8.0 / SQLite)]
-        SaleModel --> Database
-        InvMovementModel --> Database
+    subgraph Persistencia
+        SaleService --> TaxService
+        SaleService --> InventoryService
+        PurchaseService --> TaxService
+        PurchaseService --> InventoryService
+        InventoryService --> Database[(MySQL 8.0 / SQLite)]
     end
 ```
 
-### Principales Decisiones de Arquitectura:
-1. **Transacciones Atómicas y Bloqueo Pesimista (`lockForUpdate`)**: El procesamiento de ventas en `SaleService` adquiere bloqueos pesimistas sobre los registros de productos en la base de datos para prevenir condiciones de carrera (*race conditions*) y sobreventas en entornos de alta concurrencia.
-2. **Cálculo Estricto en el Servidor**: El servidor ignora deliberadamente precios o subtotales enviados desde el navegador; todos los valores monetarios se extraen de la base de datos y se calculan en el backend con redondeos financieros seguros.
-3. **Auditoría Inmutable de Stock**: Los usuarios no pueden modificar directamente la columna `stock` de los productos. Toda alteración de existencias pasa por `InventoryService`, generando un registro histórico inmutable con stock previo, variación, nuevo stock, motivo y usuario responsable.
-4. **Protección Multicapa por Rol**: Control de autorización estricto mediante middleware `EnsureUserHasRole` tanto en interfaz web como en endpoints API, impidiendo que un vendedor acceda a finanzas o configuración manipulando URLs o peticiones HTTP.
+### Principios de Diseño
+
+1. **Cálculo tributario centralizado (`TaxService`)**
+   - Moneda (`PEN` / `S/`) y tasa general de **IGV (18%)** configurables en `config/erp.php`.
+   - Soporte para afectaciones **`gravado`** (18%), **`exonerado`** (0%) e **`inafecto`** (0%).
+   - Cálculo compatible con **precios con IGV incluido** (`prices_include_tax = true`: `Base = round(Total / 1.18, 2)`, `IGV = Total - Base`) y **precios más IGV** (`prices_include_tax = false`: `IGV = round(Base * 0.18, 2)`, `Total = Base + IGV`), manteniendo `tax_base + tax_amount == line_total` con redondeo `PHP_ROUND_HALF_UP`.
+   - Los precios unitarios se obtienen siempre desde la base de datos en el servidor y cada línea de venta o compra conserva una instantánea (`tax_type`, `tax_rate`, `unit_value`, `tax_base`, `tax_amount`, `line_total`).
+2. **Transacciones atómicas, concurrencia e idempotencia (`SaleService`, `InventoryService`)**
+   - Todas las operaciones de venta, anulación, compra y ajuste manual se ejecutan dentro de `DB::transaction()`.
+   - Las filas de `products` se bloquean con `lockForUpdate()` ordenando los IDs de forma ascendente para prevenir condiciones de carrera y *deadlocks* en operaciones concurrentes.
+   - Soporte de `idempotency_key` para evitar ventas duplicadas ante reenvíos de formulario o reintentos de red en la API.
+3. **Anulación de ventas con trazabilidad (`cancelSale`)**
+   - Un administrador puede anular una venta completada registrando motivo, usuario y fecha (`cancelled_at`, `cancelled_by`, `cancellation_reason`).
+   - El stock se restituye mediante un movimiento en el Kardex (`reference_type = 'SaleCancellation'`) y el bloqueo sobre la venta evita reversiones duplicadas.
+4. **Separación entre orden de compra y recepción (`PurchaseService`)**
+   - Una orden creada en estado `ordered` registra el compromiso con el proveedor sin alterar el inventario.
+   - El stock aumenta únicamente al confirmar la recepción física (`receivePurchase` -> estado `received`), generando el ingreso en el Kardex (`reference_type = 'Purchase'`) y actualizando el costo unitario del producto.
+5. **Seeders idempotentes**
+   - `DatabaseSeeder` utiliza `updateOrCreate` y claves determinísticas para poder ejecutarse repetidamente sin duplicar registros ni alterar el stock acumulado.
 
 ---
 
-## ✨ Funcionalidades Principales
+## Módulos Principales
 
-### 1. 📊 Dashboard Analítico en Tiempo Real
-* **KPIs calculados al instante**: Ventas del día, ventas del mes, productos activos y alertas de stock bajo.
-* **Gráfico dinámico**: Evolución de ventas de los últimos 7 días.
-* **Alertas de stock crítico**: Detección automática de artículos que alcanzaron su umbral mínimo.
-* **Top de productos**: Ranking por volumen de unidades vendidas y recaudación.
-
-### 2. 🛒 Punto de Venta (POS) Interactivo
-* Carrito de compras interactivo con validación visual de stock máximo en tiempo real.
-* Selección de cliente frecuente o registro de venta a **Cliente Ocasional**.
-* Múltiples medios de pago: Efectivo, Tarjeta y Transferencia.
-* Emisión inmediata de **Comprobante Interno de Venta (Ticket)** con vista de impresión optimizada (`@media print`).
-
-### 3. 📦 Catálogo de Productos y Categorías
-* Código **SKU único e indexado**.
-* Validación de margen comercial (el precio de venta no puede ser inferior al costo).
-* Control de stock actual y stock mínimo para alertas tempranas.
-* Integridad referencial: Bloqueo de eliminación para categorías con productos asociados.
-
-### 4. 📋 Auditoría y Movimientos de Inventario
-* Tipos de movimiento: **Entradas (+)**, **Salidas (-)** y **Ajustes Físicos**.
-* Prevención estricta de stock negativo.
-* Historial con trazabilidad completa: fecha, producto, usuario responsable y justificación.
-
-### 5. 👥 Clientes y Proveedores
-* Directorio comercial con búsqueda por nombre, identificación fiscal (DNI, RUT, RFC), correo o teléfono.
-* Historial de órdenes de compra vinculadas a cada cliente.
-
-### 6. 📈 Reportes y Exportación CSV
-* Filtro de ventas por rango de fechas y clientes.
-* Exportación de **Reporte de Ventas en CSV** compatible con Excel (BOM UTF-8).
-* Exportación de **Reporte de Inventario y Valoración de Stock en CSV**.
-
-### 7. 🔌 API RESTful v1 (`/api/v1`)
-* Autenticación basada en tokens personales con **Laravel Sanctum**.
-* Endpoints para productos, clientes, ventas, inventario y métricas.
-* Respuestas JSON normalizadas con códigos HTTP semánticos (`200`, `201`, `401`, `403`, `404`, `422`).
+- **Dashboard operativo:** KPIs de ventas diarias y mensuales, catálogo activo, alertas de stock crítico, gráfico de ventas de los últimos 7 días y ranking de productos.
+- **Punto de Venta (POS) y ventas:** Búsqueda rápida por nombre o SKU (`F2`), filtrado por categoría, soporte para múltiples medios de pago (`efectivo`, `yape`, `plin`, `tarjeta`, `transferencia`), selección de modalidad de IGV, emisión de comprobante interno imprimible y anulación con trazabilidad.
+- **Compras y recepción:** Creación de órdenes de compra asociadas a proveedores, control de estados (`ordered`, `received`, `cancelled`) y confirmación de ingreso al almacén.
+- **Inventario y Kardex:** Registro histórico de entradas, salidas y ajustes con stock previo, variación, saldo resultante y referencia de origen.
+- **Clientes y proveedores:** Gestión de contactos con tipo y número de documento (`DNI`, `RUC`, `CE`, `PASAPORTE`).
+- **Reportes:** Resumen por rango de fechas, desglose de base imponible e IGV y exportación a CSV de ventas e inventario.
 
 ---
 
-## 🛠️ Stack Tecnológico
+## Ejemplo de Cálculo Tributario (`TaxService`)
 
-| Capa | Tecnología | Propósito |
-| :--- | :--- | :--- |
-| **Backend** | PHP 8.2 / 8.3 | Lenguaje de servidor con tipado estricto |
-| **Framework** | Laravel 11.x | Arquitectura MVC, Eloquent ORM, Validaciones |
-| **Seguridad** | Laravel Sanctum | Autenticación basada en Bearer Tokens para API |
-| **Frontend** | Blade + Tailwind CSS 3.4 | Vistas responsivas con diseño SaaS profesional |
-| **Compilador** | Vite 5.x | Compilación y optimización de recursos frontend |
-| **Bases de Datos** | MySQL 8.0 & SQLite | Motor relacional con soporte dual |
-| **Pruebas** | PHPUnit 10.x | Pruebas de integración, validación y transacciones |
-| **Contenedores** | Docker Compose | Entorno reproducible con Nginx, PHP y MySQL |
+Para una venta mixta con **precios que incluyen IGV (`prices_include_tax = true`)**:
+
+- **Ítem 1 (Gravado 18%):** 2 unidades a `S/ 118.00` c/u
+  - Total línea (`line_total`): `2 × S/ 118.00 = S/ 236.00`
+  - Base imponible (`tax_base`): `round(236.00 / 1.18, 2) = S/ 200.00`
+  - IGV 18% (`tax_amount`): `236.00 - 200.00 = S/ 36.00`
+- **Ítem 2 (Exonerado 0%):** 2 unidades a `S/ 50.00` c/u
+  - Total línea (`line_total`): `2 × S/ 50.00 = S/ 100.00`
+  - Base exonerada (`tax_base`): `S/ 100.00`
+  - IGV (`tax_amount`): `S/ 0.00`
+- **Totales en cabecera (`Sale`):**
+  - `taxable_amount` (Op. Gravada): `S/ 200.00`
+  - `exempt_amount` (Op. Exonerada): `S/ 100.00`
+  - `subtotal` (Valor de Venta): `S/ 300.00`
+  - `tax` (IGV 18%): `S/ 36.00`
+  - `total` (Importe Total): `S/ 336.00`
 
 ---
 
-## 🚀 Instalación y Puesta en Marcha
+## Instalación y Puesta en Marcha
 
 ### Requisitos Previos
-* PHP 8.2 o superior con extensiones `pdo`, `mbstring`, `openssl`, `curl`.
-* Composer 2.x
-* Node.js 18+ y npm
-* MySQL 8.0 (opcional, SQLite soportado por defecto sin configuración)
 
----
+- PHP 8.2 o superior
+- Composer 2.x
+- Node.js 18+ y npm
+- MySQL 8.0 o SQLite
 
-### Opción A: Ejecución Local Rápida (Recomendada)
-
-1. **Clonar el repositorio**:
-   ```bash
-   git clone https://github.com/tu-usuario/pymeflow-erp.git
-   cd pymeflow-erp
-   ```
-
-2. **Instalar dependencias de PHP y Node**:
-   ```bash
-   composer install
-   npm install
-   ```
-
-3. **Configurar el entorno**:
-   ```bash
-   cp .env.example .env
-   php artisan key:generate
-   ```
-
-4. **Ejecutar migraciones y cargar datos de demostración**:
-   ```bash
-   php artisan migrate:fresh --seed
-   ```
-
-5. **Compilar recursos frontend**:
-   ```bash
-   npm run build
-   ```
-
-6. **Iniciar el servidor de desarrollo**:
-   ```bash
-   php artisan serve
-   ```
-   Accede en tu navegador a: **`http://127.0.0.1:8000`**
-
----
-
-### Opción B: Ejecución con Docker Compose
-
-El proyecto incluye configuración completa de Docker con Nginx, PHP 8.2-FPM y MySQL 8.0:
+### Ejecución Local
 
 ```bash
-# 1. Levantar los contenedores
-docker compose up -d --build
+# 1. Instalar dependencias de backend y frontend
+composer install
+npm install
 
-# 2. Ejecutar migraciones con seeders en el contenedor
-docker compose exec app php artisan migrate:fresh --seed
+# 2. Configurar variables de entorno
+cp .env.example .env
+php artisan key:generate
 
-# 3. Compilar frontend (si es necesario)
-docker compose exec app npm run build
+# 3. Ejecutar migraciones y datos de ejemplo
+php artisan migrate:fresh --seed
+
+# 4. Compilar assets (Vite + Tailwind CSS)
+npm run build
+
+# 5. Iniciar servidor de desarrollo
+php artisan serve
 ```
 
-* **Aplicación Web**: `http://localhost:8000`
-* **phpMyAdmin**: `http://localhost:8080` (Usuario: `root`, Contraseña: `root`)
+### Ejecución con Docker
+
+El proyecto incluye `Dockerfile`, `docker-compose.yml` y configuración de Nginx (`docker/nginx/default.conf`) con servicios para PHP-FPM, Nginx, MySQL 8.0 y phpMyAdmin:
+
+```bash
+cp .env.example .env
+docker-compose up -d --build
+docker-compose exec app composer install
+docker-compose exec app php artisan key:generate
+docker-compose exec app php artisan migrate --seed
+```
+
+- Aplicación web: `http://localhost:8000`
+- phpMyAdmin: `http://localhost:8080`
 
 ---
 
-## 🔑 Credenciales de Demostración
+## Cuentas de Demostración
 
-Para explorar los distintos roles del sistema, se incluyen usuarios precargados en el seeder:
+El seeder inicial carga dos cuentas con permisos diferenciados:
 
-| Rol | Correo Electrónico | Contraseña | Permisos |
+| Rol | Correo Electrónico | Contraseña | Alcance |
 | :--- | :--- | :--- | :--- |
-| **Administrador** | `admin@pymeflow.com` | `password` | **Acceso Total**: Catálogo, Precios, Categorías, Proveedores, Reportes, Ajustes de Stock |
-| **Vendedora** | `vendedor@pymeflow.com` | `password` | **Comercial**: Dashboard, Punto de Venta (POS), Historial de Ventas, Clientes, Catálogo (Lectura) |
-
-> 💡 *En la pantalla de inicio de sesión (`/login`) encontrarás botones de acceso rápido que rellenan automáticamente estas credenciales para facilitar la evaluación.*
+| **Administrador** | `admin@pymeflow.com` | `password` | Acceso completo: productos, categorías, proveedores, compras, recepción de mercadería, Kardex, anulación de ventas y reportes |
+| **Vendedor** | `vendedor@pymeflow.com` | `password` | Operación comercial: dashboard, POS, historial de ventas, clientes y consulta de catálogo e inventario |
 
 ---
 
-## 🧪 Pruebas Automatizadas
+## API REST (`/api/v1`)
 
-El proyecto cuenta con una suite de pruebas exhaustiva que valida los flujos críticos del negocio:
+Todas las rutas protegidas utilizan autenticación Bearer mediante Laravel Sanctum (`Authorization: Bearer <TOKEN>`).
+
+| Método | Endpoint | Rol | Descripción |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/login` | Público | Emite token Sanctum |
+| `GET` | `/api/v1/auth/user` | Autenticado | Retorna usuario autenticado |
+| `POST` | `/api/v1/auth/logout` | Autenticado | Revoca el token actual |
+| `GET` | `/api/v1/dashboard/metrics` | Autenticado | Métricas operativas y resumen semanal |
+| `GET` | `/api/v1/products` | Autenticado | Lista paginada de productos con filtros |
+| `GET` | `/api/v1/products/{id}` | Autenticado | Detalle de producto |
+| `POST` | `/api/v1/products` | Admin | Crea producto y registra stock inicial |
+| `PUT` | `/api/v1/products/{id}` | Admin | Actualiza producto |
+| `GET` | `/api/v1/customers` | Autenticado | Lista de clientes |
+| `GET` | `/api/v1/customers/{id}` | Autenticado | Detalle de cliente |
+| `POST` | `/api/v1/customers` | Admin | Registra cliente |
+| `PUT` | `/api/v1/customers/{id}` | Admin | Actualiza cliente |
+| `GET` | `/api/v1/sales` | Autenticado | Historial de ventas |
+| `GET` | `/api/v1/sales/{id}` | Autenticado | Detalle de venta y comprobante |
+| `POST` | `/api/v1/sales` | Autenticado | Registra venta con cálculo de IGV e idempotencia |
+| `POST` | `/api/v1/sales/{id}/cancel` | Admin | Anula venta y restituye stock |
+| `GET` | `/api/v1/inventory/movements` | Autenticado | Historial de movimientos de inventario |
+| `GET` | `/api/v1/purchases` | Admin | Lista de órdenes de compra |
+| `GET` | `/api/v1/purchases/{id}` | Admin | Detalle de orden de compra |
+| `POST` | `/api/v1/purchases` | Admin | Crea orden de compra (`ordered`) |
+| `POST` | `/api/v1/purchases/{id}/receive` | Admin | Confirma recepción de compra e ingresa stock |
+
+---
+
+## Pruebas Automatizadas
+
+Ejecutar la suite completa con PHPUnit:
 
 ```bash
 php artisan test
 ```
 
-### Resultados de la Suite de Pruebas:
-```text
-   PASS  Tests\Unit\ExampleTest
-  ✓ that true is true
-
-   PASS  Tests\Feature\AuthTest
-  ✓ unauthenticated user is redirected from dashboard
-  ✓ user can view login screen
-  ✓ user can authenticate with valid credentials
-  ✓ user cannot authenticate with invalid password
-  ✓ inactive user cannot authenticate
-
-   PASS  Tests\Feature\AuthorizationTest
-  ✓ seller cannot access categories management
-  ✓ seller cannot access suppliers management
-  ✓ seller cannot access manual inventory adjustments
-  ✓ seller cannot access financial reports
-  ✓ seller can access dashboard and pos
-  ✓ admin has full access to all modules
-
-   PASS  Tests\Feature\ProductValidationTest
-  ✓ duplicate sku is rejected
-  ✓ sale price cannot be less than cost price
-  ✓ valid product creation audits initial stock
-
-   PASS  Tests\Feature\SaleTransactionTest
-  ✓ valid sale registers sale header items and decrements stock
-  ✓ sale with insufficient stock is rejected
-  ✓ failed sale rolls back entire transaction atomically
-  ✓ server calculates totals ignoring tampered client data
-
-   PASS  Tests\Feature\ApiV1Test
-  ✓ unauthenticated request is rejected
-  ✓ api login returns sanctum token
-  ✓ authenticated user can list products
-  ✓ seller cannot create products via api
-  ✓ admin can create product via api
-  ✓ create sale via api v1 decrements stock
-  ✓ dashboard metrics endpoint returns data
-
-  Tests:    27 passed (104 assertions)
-  Duration: 1.50s
-```
+Suites incluidas en `tests/Feature/`:
+- **`AuthTest`:** redirecciones, inicio de sesión válido/inválido y usuarios inactivos.
+- **`AuthorizationTest`:** control de acceso por rol (`admin` vs `seller`).
+- **`ProductValidationTest`:** unicidad de SKU, consistencia de precios y auditoría de stock inicial.
+- **`SaleTransactionTest`:** flujo transaccional de ventas, validación de stock, rollback y cálculo en servidor.
+- **`PeruTaxAndSaleIntegrityTest`:** cálculos de IGV (`gravado`, `exonerado`, `inafecto`), redondeo multi-ítem, idempotencia y anulación de ventas sin doble reversión.
+- **`PurchaseAndSeederTest`:** ciclo `ordered` -> `received`, bloqueo de doble recepción, permisos y repetibilidad de `DatabaseSeeder`.
+- **`ApiV1Test`:** autenticación Sanctum, permisos en API, creación de productos/ventas y métricas.
 
 ---
 
-## 📡 Documentación de la API RESTful (`/api/v1`)
+## Licencia
 
-Todos los endpoints (excepto el login) requieren el encabezado `Authorization: Bearer <TOKEN>`.
-
-### 1. Autenticación
-* **POST `/api/v1/auth/login`**:
-  ```json
-  {
-    "email": "admin@pymeflow.com",
-    "password": "password"
-  }
-  ```
-  **Respuesta (200 OK)**:
-  ```json
-  {
-    "success": true,
-    "message": "Autenticación exitosa.",
-    "data": {
-      "user": { "id": 1, "name": "Carlos Mendoza", "role": "admin" },
-      "token": "1|qXy...78z",
-      "token_type": "Bearer"
-    }
-  }
-  ```
-
-### 2. Catálogo de Productos
-* **GET `/api/v1/products`**: Lista paginada con filtros `search`, `category_id` y `low_stock`.
-* **GET `/api/v1/products/{id}`**: Detalle de producto con su categoría.
-* **POST `/api/v1/products`** *(Admin)*: Crear producto con auditoría de inventario inicial.
-* **PUT `/api/v1/products/{id}`** *(Admin)*: Actualizar producto.
-
-### 3. Registro de Ventas
-* **POST `/api/v1/sales`**:
-  ```json
-  {
-    "customer_id": 1,
-    "payment_method": "efectivo",
-    "items": [
-      { "product_id": 1, "quantity": 2 },
-      { "product_id": 2, "quantity": 1 }
-    ]
-  }
-  ```
-  **Respuesta (201 Created)**: Retorna la venta con consecutivo generado (`VEN-YYYYMM-XXXX`), cálculo de totales e inventario descontado.
-
-### 4. Analítica y Métricas
-* **GET `/api/v1/dashboard/metrics`**: Indicadores consolidados del dashboard y evolución semanal.
-
----
-
-## 🎯 Puntos Clave para Presentar en una Entrevista Técnica
-
-Si utilizas este proyecto para una entrevista técnica de desarrollo Full Stack o Backend:
-1. **Transaccionalidad en Ventas**: Destaca cómo se utilizó `DB::transaction()` junto a `Product::lockForUpdate()` para garantizar que dos cajeros no puedan vender la última unidad al mismo tiempo.
-2. **Cálculo Seguro en Servidor**: Explica que el cliente web o móvil solo envía `product_id` y `quantity`. El servidor busca los precios vigentes en la base de datos para prevenir alteraciones maliciosas.
-3. **Auditoría Inmutable**: Resalta que no existe un `UPDATE stock = X` libre. Cualquier modificación genera un `InventoryMovement` auditable.
-4. **Separación de Responsabilidades**: Menciona la división limpia entre Form Requests (validación), Controladores (orquestación HTTP) y Servicios de Dominio (lógica de negocio).
-5. **Cobertura con Pruebas**: Demuestra cómo los 27 tests automatizados verifican desde permisos 403 hasta rollbacks transaccionales.
-
----
-
-## 📄 Licencia
-Este proyecto es de código abierto y está disponible bajo la licencia [MIT](LICENSE).
+Distribuido bajo la licencia [MIT](LICENSE).
